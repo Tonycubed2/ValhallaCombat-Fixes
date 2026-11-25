@@ -26,6 +26,7 @@ void animEventHandler::ProcessEvent(RE::BSTEventSink<RE::BSAnimationGraphEvent>*
 		return;
 	}
 	std::string_view eventTag = a_event->tag.data();
+	executionHandler::GetSingleton()->logExecutionAnimEvent(a_event->holder, eventTag);
 
 	switch (hash(eventTag.data(), eventTag.size())) {
 	case "preHitFrame"_h:

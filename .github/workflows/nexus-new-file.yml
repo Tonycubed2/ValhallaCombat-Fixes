@@ -1,0 +1,127 @@
+name: Upload new file to Nexus Mods (optional/misc)
+
+# Manual: Actions tab -> "Upload new file to Nexus Mods (optional/misc)" -> Run workflow.
+# Nothing is built here: it uploads a zip from this repository (a DLL Tony built on his PC) as a
+# BRAND-NEW file on the Files tab, in the Optional (or Miscellaneous) section. The main file is not touched.
+# For new versions of an existing file use "Upload to Nexus Mods" instead.
+#
+# Needs, in the "nexus" environment: secret NEXUSMODS_API_KEY (personal API key).
+# Unique Mod ID 7318624462581 = Nexus mod 190197.
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip:
+        description: "Path of the zip in this repository"
+        required: true
+      name:
+        description: "File name shown on Nexus"
+        required: true
+      version:
+        description: "Version shown on Nexus"
+        required: true
+      description:
+        description: "File description on the Files tab (max 255 characters)"
+        required: false
+        default: ""
+      category:
+        description: "optional or miscellaneous"
+        required: false
+        default: "optional"
+      mod_id:
+        description: "Nexus Unique Mod ID"
+        required: false
+        default: "7318624462581"
+      mod_manager:
+        description: "Allow mod manager downloads"
+        required: false
+        default: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    environment: nexus
+    steps:
+      - name: Check settings
+        env:
+          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+          CATEGORY: ${{ inputs.category }}
+          DESC: ${{ inputs.description }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
+          case "$CATEGORY" in optional|miscellaneous) ;; *) echo "::error::category must be optional or miscellaneous (this workflow never creates main files)"; exit 1;; esac
+          if [ ${#DESC} -gt 255 ]; then echo "::error::description is ${#DESC} characters, max 255"; exit 1; fi
+
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check the zip
+        env:
+          ZIP: ${{ inputs.zip }}
+        run: |
+          if [ ! -f "$ZIP" ]; then echo "::error::$ZIP is not in the repository"; exit 1; fi
+          unzip -l "$ZIP"
+          unzip -l "$ZIP" | grep -q " Data/SKSE/Plugins/ValhallaCombat.dll\$" || { echo "::error::Data/SKSE/Plugins/ValhallaCombat.dll is missing from $ZIP - not uploading"; exit 1; }
+
+      - name: Upload and create the file
+        env:
+          KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          ZIP: ${{ inputs.zip }}
+          NAME: ${{ inputs.name }}
+          VERSION: ${{ inputs.version }}
+          DESC: ${{ inputs.description }}
+          CATEGORY: ${{ inputs.category }}
+          MOD_ID: ${{ inputs.mod_id }}
+          MM: ${{ inputs.mod_manager }}
+        run: |
+          set -euo pipefail
+          API=https://api.nexusmods.com/v3
+          UA="User-Agent: ValhallaCombat-Fixes-release"
+          fname=$(basename "$ZIP")
+          size=$(stat -c %s "$ZIP")
+          md5hex=$(md5sum "$ZIP" | cut -d' ' -f1)
+          md5b64=$(openssl dgst -md5 -binary "$ZIP" | base64)
+
+          call() { # method url [json]
+            local code
+            if [ -n "${3:-}" ]; then
+              code=$(curl -sS -o resp.json -w '%{http_code}' -X "$1" -H "apikey: $KEY" -H "$UA" -H "Content-Type: application/json" --data "$3" "$API$2")
+            else
+              code=$(curl -sS -o resp.json -w '%{http_code}' -X "$1" -H "apikey: $KEY" -H "$UA" "$API$2")
+            fi
+            echo "$1 $2 -> HTTP $code"
+            case "$code" in 2*) ;; *) echo "::error::Nexus refused $1 $2 (HTTP $code): $(head -c 400 resp.json)"; exit 1;; esac
+          }
+
+          call POST /uploads "$(jq -n --arg f "$fname" --argjson s "$size" --arg m "$md5hex" '{filename:$f, size_bytes:$s, md5:$m}')"
+          id=$(jq -r '.data.id' resp.json)
+          url=$(jq -r '.data.presigned_url' resp.json)
+          echo "upload id: $id"
+
+          code=$(curl -sS -o put.txt -w '%{http_code}' -X PUT -T "$ZIP" \
+            -H "Content-Type: application/octet-stream" \
+            -H "Content-Disposition: attachment; filename=\"$fname\"" \
+            -H "Content-MD5: $md5b64" "$url")
+          echo "PUT data -> HTTP $code"
+          case "$code" in 2*) ;; *) echo "::error::storage refused the data (HTTP $code): $(head -c 400 put.txt)"; exit 1;; esac
+
+          call POST "/uploads/$id/finalise"
+          for i in $(seq 1 60); do
+            call GET "/uploads/$id"
+            [ "$(jq -r '.data.state' resp.json)" = "available" ] && break
+            [ "$i" = 60 ] && { echo "::error::upload never became available"; exit 1; }
+            sleep 5
+          done
+
+          mm=false; [ "$MM" = "true" ] && mm=true
+          body=$(jq -n --arg u "$id" --arg mod "$MOD_ID" --arg n "$NAME" --arg v "$VERSION" --arg d "$DESC" --arg c "$CATEGORY" --argjson mm "$mm" \
+            '{upload_id:$u, mod_id:$mod, name:$n, version:$v, description:(if $d=="" then null else $d end), file_category:$c,
+              primary_mod_manager_download:false, allow_mod_manager_download:$mm, show_requirements_pop_up:false, update_mod_version:false}')
+          call POST /mod-files "$body"
+          cat resp.json; echo
+          echo "::notice::New $CATEGORY file created: $(jq -r '.data.name' resp.json) (file id $(jq -r '.data.id' resp.json), game file id $(jq -r '.data.game_scoped_id' resp.json))"

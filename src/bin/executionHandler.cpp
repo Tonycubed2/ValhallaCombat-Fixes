@@ -5,6 +5,84 @@
 #include "include/Utils.h"
 #define DATA data::GetSingleton()
 using namespace inlineUtils;
+
+namespace
+{
+	std::string describe(RE::Actor* a_actor)
+	{
+		if (!a_actor) {
+			return "<none>";
+		}
+		auto base = a_actor->GetActorBase();
+		return std::format("{} [{:08X}]", a_actor->GetName(), base ? base->GetFormID() : 0u);
+	}
+
+	std::string describeIdle(RE::TESIdleForm* a_idle)
+	{
+		if (!a_idle) {
+			return "<none>";
+		}
+		const char* edid = a_idle->GetFormEditorID();
+		return std::format("{} [{:08X}] {}", edid && *edid ? edid : "?", a_idle->GetFormID(), a_idle->animEventName.c_str());
+	}
+}
+
+bool executionHandler::isInPairedAnimation(RE::Actor* a_actor)
+{
+	if (!a_actor) {
+		return false;
+	}
+	// bIsSynced is the behavior graph variable the game sets for the whole length of a synchronized (paired) animation
+	bool synced = false;
+	if (a_actor->GetGraphVariableBool("bIsSynced", synced) && synced) {
+		return true;
+	}
+	return a_actor->IsInKillMove();
+}
+
+bool executionHandler::canStartPairedIdle(RE::Actor* a_actor)
+{
+	if (!a_actor || a_actor->IsDisabled() || !a_actor->Is3DLoaded() || Utils::Actor::isDead(a_actor)) {
+		return false;
+	}
+	if (a_actor->IsInRagdollState() || a_actor->IsOnMount()) {
+		return false;
+	}
+	auto process = a_actor->GetActorRuntimeData().currentProcess;
+	if (!process || !process->InHighProcess()) {
+		return false;
+	}
+	return !isInPairedAnimation(a_actor);
+}
+
+void executionHandler::trackExecution(RE::Actor* a_executor, RE::Actor* a_victim)
+{
+	std::lock_guard lock(mtx_tracked);
+	const auto now = std::chrono::steady_clock::now();
+	trackedActors[a_executor->GetFormID()] = now;
+	trackedActors[a_victim->GetFormID()] = now;
+}
+
+void executionHandler::logExecutionAnimEvent(const RE::TESObjectREFR* a_holder, std::string_view a_tag)
+{
+	if (!a_holder) {
+		return;
+	}
+	std::lock_guard lock(mtx_tracked);
+	if (trackedActors.empty()) {
+		return;
+	}
+	auto it = trackedActors.find(a_holder->GetFormID());
+	if (it == trackedActors.end()) {
+		return;
+	}
+	if (std::chrono::steady_clock::now() - it->second > std::chrono::seconds(20)) {
+		trackedActors.erase(it);
+		return;
+	}
+	logger::info("[execution] anim event on {:08X}: {}", a_holder->GetFormID(), a_tag);
+}
+
 void executionHandler::tryPcExecution() {
 
 	auto pc = RE::PlayerCharacter::GetSingleton();
@@ -22,7 +100,7 @@ void executionHandler::tryPcExecution() {
 		
 		if (!actor || !actor->Is3DLoaded() || Utils::Actor::isDead(actor) || actor->IsInKillMove() ||
 			!actor->GetActorRuntimeData().currentProcess || !actor->GetActorRuntimeData().currentProcess->InHighProcess()) {
-			return;
+			continue;  // skip this one, keep looking at the other stun-broken actors
 		}
 		float dist = pc->GetPosition().GetDistance(actor->GetPosition());
 		if (dist < 250) {
@@ -39,6 +117,9 @@ void executionHandler::tryPcExecution() {
 
 }
 bool executionHandler::attemptExecute(RE::Actor* a_executor, RE::Actor* a_victim) {
+	if (!a_executor || !a_victim) {
+		return false;
+	}
 	//check if victim can be executed
 	if (!settings::bStunToggle
 		|| !Utils::Actor::isHumanoid(a_executor) || Utils::Actor::isDead(a_executor) || Utils::Actor::isDead(a_victim)
@@ -47,7 +128,15 @@ bool executionHandler::attemptExecute(RE::Actor* a_executor, RE::Actor* a_victim
 		|| a_executor->IsOnMount() || a_victim->IsOnMount()
 		|| a_victim->IsPlayerRef() || a_victim->IsPlayerTeammate()
 		|| a_victim->IsEssential() || a_victim->IsInKillMove() || a_victim->AsMagicTarget()->HasEffectWithArchetype(RE::MagicTarget::Archetype::kParalysis)) {
-		//logger::info("Execution preconditions not met, terminating execution.");
+		return false;
+	}
+
+	// never start a second paired animation on top of one that is still running (or on a ragdolled actor):
+	// the game tears both synchronized scenes down at the same time when they end
+	if (!canStartPairedIdle(a_executor) || !canStartPairedIdle(a_victim)) {
+		if (a_executor->IsPlayerRef()) {
+			logger::info("[execution] skipped: {} -> {} (executor or victim busy: paired animation, ragdoll or not loaded)", describe(a_executor), describe(a_victim));
+		}
 		return false;
 	}
 
@@ -65,7 +154,6 @@ bool executionHandler::attemptExecute(RE::Actor* a_executor, RE::Actor* a_victim
 	RE::WEAPON_TYPE weaponType;
 	auto weapon = Utils::Actor::getWieldingWeapon(a_executor);
 	if (!weapon) {
-		//logger::info("Executor weapon not found, using unarmed as weapon type.");
 		weaponType = RE::WEAPON_TYPE::kHandToHandMelee;
 	}
 	else {
@@ -73,11 +161,9 @@ bool executionHandler::attemptExecute(RE::Actor* a_executor, RE::Actor* a_victim
 	}
 
 	if (weaponType == RE::WEAPON_TYPE::kBow || weaponType == RE::WEAPON_TYPE::kCrossbow) {
-		//logger::info("long range weapon");
 		return false;
 	}
 
-	//logger::info("weapon type is {}", weaponType);
 #define RACE data::raceCatagory
 	switch (victimRaceType) {
 	case RACE::Humanoid: executeHumanoid(a_executor, a_victim, weaponType); break;
@@ -100,61 +186,54 @@ bool executionHandler::attemptExecute(RE::Actor* a_executor, RE::Actor* a_victim
 	case RACE::ChaurusFlyer: executeChaurusFlyer(a_executor, a_victim, weaponType); break;
 	case RACE::Lurker: executeLurker(a_executor, a_victim, weaponType); break;
 	case RACE::Dragon: executeDragon(a_executor, a_victim, weaponType); break;
-	default: return false; //iff no body part match, no need to set ghost.
+	default: return false;
 	}
 	return true;
 };
 
-inline void playExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, RE::TESIdleForm* a_executionIdle) {
-	RE::Offset::playPairedIdle(a_executor->GetActorRuntimeData().currentProcess, a_executor, RE::DEFAULT_OBJECT::kActionIdle, a_executionIdle, true, false, a_victim);
-}
-
-void executionHandler::async_queueExecutionThreadFunc(RE::Actor* a_executor, RE::Actor* a_victim, std::vector<RE::TESIdleForm*> a_executionIdleV, int i)
+void executionHandler::queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, RE::TESIdleForm* a_executionIdle, int)
 {
-	while (i > 0) {
-		auto task = SKSE::GetTaskInterface();
-		if (!task) {
-			continue;
-		}
-		if (a_executionIdleV.size() == 0) {
-			logger::error("Error: failed to find any execution idles.");
-		}
-		auto idle = *inlineUtils::select_randomly(a_executionIdleV.begin(), a_executionIdleV.end());
-		task->AddTask([a_executor, a_victim, idle]() {
-			playExecutionIdle(a_executor, a_victim, idle);
-		});
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		i--;
+	if (!a_executor || !a_victim || !a_executionIdle) {
+		return;
 	}
-}
-
-void executionHandler::async_queueExecutionThreadFun(RE::Actor* a_executor, RE::Actor* a_victim, RE::TESIdleForm* a_executionIdle, int i)
-{
-	while (i > 0) {
-		auto task = SKSE::GetTaskInterface();
-		if (!task) {
-			continue;
-		}
-		task->AddTask([a_executor, a_victim, a_executionIdle]() {
-			playExecutionIdle(a_executor, a_victim, a_executionIdle);
-		});
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		i--;
+	auto task = SKSE::GetTaskInterface();
+	if (!task) {
+		return;
 	}
+	// hold handles, not raw pointers: the actors are looked up again on the main thread when the task runs
+	RE::ActorHandle executorHandle = a_executor->GetHandle();
+	RE::ActorHandle victimHandle = a_victim->GetHandle();
+	task->AddTask([executorHandle, victimHandle, a_executionIdle]() {
+		auto executorPtr = executorHandle.get();
+		auto victimPtr = victimHandle.get();
+		auto executor = executorPtr.get();
+		auto victim = victimPtr.get();
+		if (!executor || !victim) {
+			return;
+		}
+		auto self = executionHandler::GetSingleton();
+		if (!canStartPairedIdle(executor) || !canStartPairedIdle(victim)) {
+			logger::info("[execution] cancelled before start: {} -> {} (state changed)", describe(executor), describe(victim));
+			return;
+		}
+		auto process = executor->GetActorRuntimeData().currentProcess;
+		if (!process) {
+			return;
+		}
+		self->trackExecution(executor, victim);
+		bool started = RE::Offset::playPairedIdle(process, executor, RE::DEFAULT_OBJECT::kActionIdle, a_executionIdle, true, false, victim);
+		logger::info("[execution] {} -> {} idle {} started={}", describe(executor), describe(victim), describeIdle(a_executionIdle), started);
+	});
 }
 
-
-
-void executionHandler::queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, RE::TESIdleForm* a_executionIdle, int i = 1) 
+void executionHandler::queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, std::vector<RE::TESIdleForm*> a_executionIdleVector, int i)
 {
-	std::thread t(async_queueExecutionThreadFun, a_executor, a_victim, a_executionIdle, i);
-	t.detach();
-}
-
-void executionHandler::queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, std::vector<RE::TESIdleForm*> a_executionIdleVector, int i = 1) 
-{
-	std::jthread t(async_queueExecutionThreadFunc, a_executor, a_victim, a_executionIdleVector, i);
-	t.detach();
+	if (a_executionIdleVector.empty()) {
+		logger::error("[execution] no execution idles loaded for this weapon/race, execution skipped");
+		return;
+	}
+	auto idle = *inlineUtils::select_randomly(a_executionIdleVector.begin(), a_executionIdleVector.end());
+	queueExecutionIdle(a_executor, a_victim, idle, i);
 }
 
 

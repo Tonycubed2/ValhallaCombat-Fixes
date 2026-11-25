@@ -1,5 +1,9 @@
 #pragma once
 #include "lib/robin_hood.h"
+#include <chrono>
+#include <mutex>
+#include <string_view>
+#include <unordered_map>
 /*Class handling all executions*/
 class executionHandler {
 public:
@@ -18,23 +22,11 @@ public:
 	* */
 	void tryPcExecution();
 
-	/// <summary>
-	/// Queue an execution idle for 10 times.
-	/// </summary>
-	/// <param name="a_executor"></param>
-	/// <param name="a_victim"></param>
-	/// <param name="a_executionIdle"></param>
-	/// <param name="i"></param>
-	void queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, RE::TESIdleForm* a_executionIdle, int i);
-
-	/// <summary>
-	/// Queue one of execution idle, selected randomly from the vector, for 10 times.
-	/// </summary>
-	/// <param name="a_executor"></param>
-	/// <param name="a_victim"></param>
-	/// <param name="a_executionIdleV"></param>
-	/// <param name="i"></param>
-	void queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, std::vector<RE::TESIdleForm*> a_executionIdleV, int i);
+	/*Play one execution idle (the vector overload picks one at random).
+	The idle is started on the game's main thread on the next task tick, and only if both
+	actors are still in a state where a paired animation can safely start.*/
+	void queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, RE::TESIdleForm* a_executionIdle, int i = 1);
+	void queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_victim, std::vector<RE::TESIdleForm*> a_executionIdleV, int i = 1);
 
 	/*Attempt an execution. Help aggressor decide which killmove to use
 	based on aggressor/victim's relative position, rotation, and victim's race.
@@ -43,6 +35,15 @@ public:
 	@param victim: actor to be executed.*/
 	bool attemptExecute(RE::Actor* executor, RE::Actor* victim);
 
+	/*True while the actor is in any synchronized (paired) animation: a killmove from any mod,
+	an execution, a grab, a paired furniture/idle animation.*/
+	static bool isInPairedAnimation(RE::Actor* a_actor);
+
+	/*True while the actor is ragdolled, getting up, or otherwise unable to start a paired idle.*/
+	static bool canStartPairedIdle(RE::Actor* a_actor);
+
+	/*Diagnostics: logs animation events of actors taking part in an execution, for 20 seconds after it starts.*/
+	void logExecutionAnimEvent(const RE::TESObjectREFR* a_holder, std::string_view a_tag);
 
 private:
 	void executeHumanoid(RE::Actor* executer, RE::Actor* victim, RE::WEAPON_TYPE weaponType);
@@ -66,9 +67,10 @@ private:
 	void executeLurker(RE::Actor* executer, RE::Actor* victim, RE::WEAPON_TYPE weaponType);
 	void executeDragon(RE::Actor* executer, RE::Actor* victim, RE::WEAPON_TYPE weaponType);
 
-	static inline void async_queueExecutionThreadFunc(RE::Actor* a_executor, RE::Actor* a_victim, std::vector<RE::TESIdleForm*> a_executionIdleV, int i);
-	static inline void async_queueExecutionThreadFun(RE::Actor* a_executor, RE::Actor* a_victim, RE::TESIdleForm* a_executionIdle, int i);
+	void trackExecution(RE::Actor* a_executor, RE::Actor* a_victim);
 
+	std::mutex mtx_tracked;
+	std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> trackedActors;
 };
 
 namespace inlineUtils
@@ -96,16 +98,7 @@ namespace inlineUtils
 	@param in the vector containing strings.
 	@return a random element from the vector.*/
 	inline RE::TESIdleForm* getRandomIdle(std::vector<RE::TESIdleForm*> in) {
-		//
-		// ("getting random idle");
-		//DEBUG("in size: {}", in.size());
 		auto i = rand() % in.size();
-		//
-		(i);
 		return in[i];
 	}
-
-
-
 }
-
