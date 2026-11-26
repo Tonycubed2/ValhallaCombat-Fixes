@@ -26,6 +26,19 @@ namespace
 		return std::format("{} [{:08X}] {}", edid && *edid ? edid : "?", a_idle->GetFormID(), a_idle->animEventName.c_str());
 	}
 
+	// Kill move state of an actor as the game sees it: IsInKillMove(), the raw actor bool flags,
+	// and bIsSynced (true while the behavior graph is inside a synchronized/paired animation).
+	std::string killMoveState(RE::Actor* a_actor)
+	{
+		if (!a_actor) {
+			return "<none>";
+		}
+		bool synced = false;
+		a_actor->GetGraphVariableBool("bIsSynced", synced);
+		return std::format("{:08X} inKillMove={} boolFlags={:08X} bIsSynced={} dead={}", a_actor->GetFormID(), a_actor->IsInKillMove(),
+			static_cast<std::uint32_t>(a_actor->GetActorRuntimeData().boolFlags.underlying()), synced, a_actor->IsDead());
+	}
+
 	// Logs the bool that Actor.PlayIdleWithTarget returned.
 	class PlayIdleResult : public RE::BSScript::IStackCallbackFunctor
 	{
@@ -118,6 +131,11 @@ void executionHandler::logExecutionAnimEvent(const RE::TESObjectREFR* a_holder, 
 	}
 	if (std::chrono::steady_clock::now() - it->second > std::chrono::seconds(20)) {
 		trackedActors.erase(it);
+		return;
+	}
+	if (a_tag == "KillMoveStart" || a_tag == "KillMoveEnd" || a_tag == "NPCKillMoveStart" || a_tag == "PairedKillTarget" || a_tag == "PairEnd" || a_tag == "NPCpairEnd" || a_tag == "VFD_VampireFeedTrigger") {
+		auto actor = const_cast<RE::TESObjectREFR*>(a_holder)->As<RE::Actor>();
+		logger::info("[execution] anim event on {:08X}: {} | {}", a_holder->GetFormID(), a_tag, killMoveState(actor));
 		return;
 	}
 	logger::info("[execution] anim event on {:08X}: {}", a_holder->GetFormID(), a_tag);
@@ -262,11 +280,8 @@ void executionHandler::queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_vi
 		}
 		self->trackExecution(executor, victim);
 		const std::string what = std::format("{} -> {} idle {}", describe(executor), describe(victim), describeIdle(a_executionIdle));
-		if (playIdleWithTarget(executor, a_executionIdle, victim, what)) {
-			logger::info("[execution] {} queued via Actor.PlayIdleWithTarget", what);
-		} else {
-			logger::info("[execution] {} could not be queued via Papyrus, execution skipped", what);
-		}
+		const bool started = RE::Offset::playPairedIdle(process, executor, RE::DEFAULT_OBJECT::kActionIdle, a_executionIdle, true, false, victim);
+		logger::info("[execution] {} started={} | executor {} | victim {}", what, started, killMoveState(executor), killMoveState(victim));
 	});
 }
 
