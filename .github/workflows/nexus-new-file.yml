@@ -14,19 +14,19 @@ on:
       zip:
         description: "Path of the zip in this repository"
         required: true
-        default: "release/ValhallaCombat-ExecutionTest.zip"
+        default: "release/ValhallaCombat-ExecutionTest2.zip"
       name:
         description: "File name shown on Nexus (keep it short: Nexus rejects long names)"
         required: true
-        default: "Execution crash test build"
+        default: "Execution crash test build 2"
       version:
         description: "Version shown on Nexus"
         required: true
-        default: "9-exectest1"
+        default: "9-exectest2"
       description:
         description: "File description on the Files tab (max 255 characters)"
         required: false
-        default: "TEST build for the execution CTD with Paired Animation Improvements and OAR paired killmoves. Install over the main file. Logs every execution to ValhallaCombat.log."
+        default: "TEST build 2 for the execution CTD with Vampire Animations: executions now start through the game's own Papyrus PlayIdleWithTarget. Install over the main file."
       category:
         description: "optional or miscellaneous"
         required: false

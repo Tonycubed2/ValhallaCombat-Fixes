@@ -25,6 +25,46 @@ namespace
 		const char* edid = a_idle->GetFormEditorID();
 		return std::format("{} [{:08X}] {}", edid && *edid ? edid : "?", a_idle->GetFormID(), a_idle->animEventName.c_str());
 	}
+
+	// Logs the bool that Actor.PlayIdleWithTarget returned.
+	class PlayIdleResult : public RE::BSScript::IStackCallbackFunctor
+	{
+	public:
+		PlayIdleResult(std::string a_what) : what(std::move(a_what)) {}
+		void operator()(RE::BSScript::Variable a_result) override
+		{
+			logger::info("[execution] {} started={}", what, a_result.IsBool() ? a_result.GetBool() : false);
+		}
+		void SetObject(const RE::BSTSmartPointer<RE::BSScript::Object>&) override {}
+
+	private:
+		std::string what;
+	};
+
+	// Starts the paired idle through the game's own Papyrus function Actor.PlayIdleWithTarget, the same way
+	// script mods start paired animations (Better Vampires' combat bite plays the same Vampire Animations this way
+	// without crashing). Returns false if the call could not be queued.
+	bool playIdleWithTarget(RE::Actor* a_executor, RE::TESIdleForm* a_idle, RE::Actor* a_victim, const std::string& a_what)
+	{
+		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+		if (!vm) {
+			return false;
+		}
+		auto policy = vm->GetObjectHandlePolicy();
+		if (!policy) {
+			return false;
+		}
+		// packing the actor makes sure it has a bound script object, exactly as when a script receives an Actor
+		RE::BSScript::Variable self;
+		RE::BSScript::PackValue(std::addressof(self), a_executor);
+		const auto handle = policy->GetHandleForObject(static_cast<RE::VMTypeID>(a_executor->GetFormType()), a_executor);
+		if (handle == policy->EmptyHandle()) {
+			return false;
+		}
+		auto args = RE::MakeFunctionArguments(std::move(a_idle), static_cast<RE::TESObjectREFR*>(a_victim));
+		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new PlayIdleResult(a_what));
+		return vm->DispatchMethodCall(handle, "Actor", "PlayIdleWithTarget", args, callback);
+	}
 }
 
 bool executionHandler::isInPairedAnimation(RE::Actor* a_actor)
@@ -221,8 +261,12 @@ void executionHandler::queueExecutionIdle(RE::Actor* a_executor, RE::Actor* a_vi
 			return;
 		}
 		self->trackExecution(executor, victim);
-		bool started = RE::Offset::playPairedIdle(process, executor, RE::DEFAULT_OBJECT::kActionIdle, a_executionIdle, true, false, victim);
-		logger::info("[execution] {} -> {} idle {} started={}", describe(executor), describe(victim), describeIdle(a_executionIdle), started);
+		const std::string what = std::format("{} -> {} idle {}", describe(executor), describe(victim), describeIdle(a_executionIdle));
+		if (playIdleWithTarget(executor, a_executionIdle, victim, what)) {
+			logger::info("[execution] {} queued via Actor.PlayIdleWithTarget", what);
+		} else {
+			logger::info("[execution] {} could not be queued via Papyrus, execution skipped", what);
+		}
 	});
 }
 
