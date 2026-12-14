@@ -95,3 +95,14 @@ _Attacking&Blocking costs stamina, so there will be some penalties for not havin
 ## **Execution**
 - When an actor's stun reaches 0, they can be executed.
 - Currently one can execute their target by a simple button press. In the future there will be a dedicated button for execution.
+
+<!-- gpl-notice -->
+## License and copyright
+
+Valhalla Combat (tonycubed2 fixes) is Valhalla Combat by dTry with fixes; dTry's original code is Copyright (c) 2024 dTry under the BSD 3-Clause License (kept in LICENSE); changes Copyright (C) 2026 tonycubed2.
+
+Valhalla Combat (tonycubed2 fixes) is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details: `GPL-3.0.txt` in this repository, or https://www.gnu.org/licenses/gpl-3.0.html.
+
+It is built with CommonLibSSE NG, which is licensed under GPL-3.0-or-later WITH the Modding Exception AND the GPL-3.0 Linking Exception (with Corresponding Source), so the plugin is distributed under GPL-3.0. Its complete source code is this repository: https://github.com/Tonycubed2/ValhallaCombat-Fixes
