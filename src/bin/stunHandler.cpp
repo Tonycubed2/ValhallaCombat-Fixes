@@ -141,6 +141,7 @@ void stunHandler::update() {
 			
 		if (stunData->canRegen()) {
 			if (stunData->regenStun()) {
+				logger::info("[stun] {} [{:08X}]: stun fully regenerated (in combat: {})", actor->GetName(), actor->GetFormID(), actor->IsInCombat());
 				stunData->setCombatRegeneration(false);
 				TrueHUDUtils::revertSpecialMeter(actor);
 
@@ -248,13 +249,20 @@ void stunHandler::damageStun(RE::Actor* a_aggressor, RE::Actor* a_victim, float 
 
 void stunHandler::processStunDamage(
 	STUNSOURCE a_stunSource, RE::TESObjectWEAP* a_weapon, RE::Actor* a_aggressor, RE::Actor* a_victim, float a_baseDamage) {
+	const bool logIt = a_aggressor && a_aggressor->IsPlayerRef();
 	if (!settings::bStunToggle) { //stun damage will not be applied with stun turned off.
+		if (logIt) {
+			logger::info("[stun] no stun damage: Stun is turned off (bStunToggle = 0)");
+		}
 		return;
 	}
 	if (a_victim->IsPlayerRef()) { //player do not receive stun damage at all.
 		return;
 	}
 	if (a_victim->IsPlayerTeammate() && !settings::bFriendlyStunToggle) { //player's team do not receive stun damage at all.
+		if (logIt) {
+			logger::info("[stun] no stun damage: {} is a follower (friendly stun is off)", a_victim->GetName());
+		}
 		return;
 	}
 	float stunDamage = 0;
@@ -311,6 +319,11 @@ void stunHandler::processStunDamage(
 	}
 	if (stunDamage != 0) { //only damage when there is damage.
 		damageStun(a_aggressor, a_victim, stunDamage);
+	}
+	if (logIt) {
+		logger::info("[stun] {} [{:08X}]: source={} baseDamage={} stunDamage={} -> stun {}/{} broken={}",
+			a_victim->GetName(), a_victim->GetFormID(), static_cast<int>(a_stunSource), a_baseDamage, stunDamage,
+			getCurrentStun(a_victim), getMaxStun(a_victim), safeGet_isStunBroken(a_victim));
 	}
 
 	if (settings::bDownedStateToggle) {

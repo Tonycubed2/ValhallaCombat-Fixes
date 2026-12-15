@@ -13,6 +13,12 @@ void hitProcessor::processHit(RE::Actor* a_aggressor, RE::Actor* a_victim, RE::H
 	inlineUtils::offsetRealDamage(realDamage, a_aggressor, a_victim);
 	auto hitFlag = a_hitData.flags;
 	using HITFLAG = RE::HitData::Flag;
+	if (a_aggressor->IsPlayerRef()) {
+		logger::info("[stun] hit on {} [{:08X}]: totalDamage={} realDamage={} flags={:08X} weapon={}",
+			a_victim->GetName(), a_victim->GetFormID(), a_hitData.totalDamage, realDamage,
+			static_cast<std::uint32_t>(hitFlag.underlying()),
+			a_hitData.weapon ? static_cast<int>(a_hitData.weapon->GetWeaponType()) : -1);
+	}
 	if (settings::bAttackStaminaToggle) {
 		if (debuffHandler::GetSingleton()->isInDebuff(a_victim)) {
 			reactionHandler::triggerStagger(a_aggressor, a_victim, reactionHandler::kLargest);
