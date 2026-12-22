@@ -55,6 +55,7 @@ private:
 	inline bool isTimedBlockElapsedTimeLessThan(float a_in);
 
 	float pcTimedBlockTimer = 0;
+	float pcTimedBlockWindowLength = 0; //length of the current timed-block window, to know how long ago the block was raised
 	float pcTimedBlockCooldownTimer = 0;
 
 	bool isPcTackling = false;

@@ -1,0 +1,4 @@
+Version 10
+- Perfect block: the MCM's "Perfect Time Window" slider now works. Before, the DLL never read it, so changing it did nothing and a perfect block only happened on the 4th timed block in a row. Now a timed block landed within the Perfect Time Window after raising your block is a perfect block (staggers the attacker, refills all stamina). The 4th-in-a-row rule still works too.
+- Executions: an execution no longer starts while you or the target are already in a paired animation, ragdolled or not fully loaded, and it starts on the game's main thread.
+- ValhallaCombat.log now records executions, every hit you land with the stun damage it did, and why a block was or wasn't perfect, to make problem reports easy to diagnose.

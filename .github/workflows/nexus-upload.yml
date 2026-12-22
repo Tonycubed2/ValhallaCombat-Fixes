@@ -1,6 +1,6 @@
 name: Upload to Nexus Mods
 
-# Manual release: Actions tab -> "Upload to Nexus Mods" -> Run workflow.
+# Release: push a new release/ValhallaCombat.zip (with VERSION and release/CHANGELOG.txt) to main; it uploads by itself.
 # Nothing is built here: it uploads release/ValhallaCombat.zip, the DLL Tony built on his PC
 # (Data\SKSE\Plugins\ValhallaCombat.dll + .pdb), pushed together with the source it was built from. Posts the changelog, then uploads the zip as a new version of the main file.
 #
@@ -9,17 +9,25 @@ name: Upload to Nexus Mods
 # File ID 7888605 and Unique Mod ID 7318624462581 (Nexus mod 190197) are the defaults below (Files tab -> Advanced -> API).
 
 on:
+  # Automatic: pushing a changed release/ValhallaCombat.zip to main uploads it. The version comes from
+  # the VERSION file in the repo root, the changelog from release/CHANGELOG.txt (one line per entry).
+  push:
+    branches: [main]
+    paths:
+      - release/ValhallaCombat.zip
+  # Fallback: Actions tab -> "Upload to Nexus Mods" -> Run workflow.
   workflow_dispatch:
     inputs:
       version:
-        description: "Version shown on Nexus (e.g. 9)"
-        required: true
+        description: "Version shown on Nexus (empty = VERSION file)"
+        required: false
+        default: ""
       zip:
         description: "Path of the zip in this repository"
         required: false
         default: "release/ValhallaCombat.zip"
       changelog:
-        description: "Changelog text (optional, plain text; use ' | ' to separate lines)"
+        description: "Changelog text (empty = release/CHANGELOG.txt; plain text, ' | ' separates lines)"
         required: false
         default: ""
       description:
@@ -51,24 +59,49 @@ jobs:
     runs-on: ubuntu-24.04
     environment: nexus
     steps:
-      - name: Check settings
-        env:
-          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
-          FILE_ID: ${{ inputs.file_id }}
-          MOD_ID: ${{ inputs.mod_id }}
-        run: |
-          if [ "$HAS_KEY" != "true" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
-          if [ -z "$FILE_ID" ]; then echo "::error::No File ID"; exit 1; fi
-          if [ -z "$MOD_ID" ]; then echo "::error::No Unique Mod ID"; exit 1; fi
-
       - name: Check out main
         uses: actions/checkout@v4
         with:
           ref: main
 
+      - name: Settings
+        id: cfg
+        env:
+          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_ZIP: ${{ inputs.zip }}
+          IN_CHANGELOG: ${{ inputs.changelog }}
+          IN_DESC: ${{ inputs.description }}
+          IN_FILE_ID: ${{ inputs.file_id }}
+          IN_MOD_ID: ${{ inputs.mod_id }}
+          IN_NAME: ${{ inputs.display_name }}
+          IN_MM: ${{ inputs.mod_manager }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
+          version="$IN_VERSION"
+          if [ -z "$version" ]; then
+            [ -f VERSION ] || { echo "::error::No version given and no VERSION file"; exit 1; }
+            version="$(tr -d ' \r\n' < VERSION)"
+          fi
+          changelog="$IN_CHANGELOG"
+          if [ -z "$changelog" ] && [ -f release/CHANGELOG.txt ]; then
+            changelog="$(tr -d '\r' < release/CHANGELOG.txt | sed '/^[[:space:]]*$/d' | paste -sd'|' - | sed 's/|/ | /g')"
+          fi
+          {
+            echo "version=$version"
+            echo "zip=${IN_ZIP:-release/ValhallaCombat.zip}"
+            echo "file_id=${IN_FILE_ID:-7888605}"
+            echo "mod_id=${IN_MOD_ID:-7318624462581}"
+            echo "display_name=${IN_NAME:-updated dll for 1799 and 17104}"
+            echo "mod_manager=${IN_MM:-true}"
+            echo "changelog<<CL_EOF"; printf '%s\n' "$changelog"; echo "CL_EOF"
+            echo "description<<DS_EOF"; printf '%s\n' "$IN_DESC"; echo "DS_EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Uploading version $version"
+
       - name: Check the zip
         env:
-          ZIP: ${{ inputs.zip }}
+          ZIP: ${{ steps.cfg.outputs.zip }}
         run: |
           if [ ! -f "$ZIP" ]; then echo "::error::$ZIP is not in the repository"; exit 1; fi
           unzip -l "$ZIP"
@@ -79,9 +112,9 @@ jobs:
 
       - name: Format changelog
         id: log
-        if: ${{ inputs.changelog != '' }}
+        if: ${{ steps.cfg.outputs.changelog != '' }}
         env:
-          TEXT: ${{ inputs.changelog }}
+          TEXT: ${{ steps.cfg.outputs.changelog }}
         run: |
           {
             echo "text<<CHANGELOG_EOF"
@@ -93,8 +126,8 @@ jobs:
       - name: File description
         id: desc
         env:
-          TEXT: ${{ inputs.description || inputs.changelog }}
-          VERSION: ${{ inputs.version }}
+          TEXT: ${{ steps.cfg.outputs.description || steps.cfg.outputs.changelog }}
+          VERSION: ${{ steps.cfg.outputs.version }}
         run: |
           d="$(printf '%s' "$TEXT" | sed 's/ | /; /g')"
           case "$d" in [Vv]ersion*) ;; *) d="Version $VERSION: $d" ;; esac  # no "Version x: Version x:"
@@ -104,11 +137,11 @@ jobs:
       # The changelog is posted BEFORE the file: an entry added through the API only shows on the
       # Changelogs tab once Nexus rebuilds the page, and the upload is what makes it rebuild.
       - name: Post changelog
-        if: ${{ inputs.changelog != '' }}
+        if: ${{ steps.cfg.outputs.changelog != '' }}
         env:
           KEY: ${{ secrets.NEXUSMODS_API_KEY }}
-          MOD_ID: ${{ inputs.mod_id }}
-          VERSION: ${{ inputs.version }}
+          MOD_ID: ${{ steps.cfg.outputs.mod_id }}
+          VERSION: ${{ steps.cfg.outputs.version }}
           TEXT: ${{ steps.log.outputs.text }}
         run: |
           body=$(jq -n --arg v "$VERSION" --arg c "$TEXT" '{version: $v, changelog: $c}')
@@ -123,13 +156,13 @@ jobs:
         uses: Nexus-Mods/upload-action@main
         with:
           api_key: ${{ secrets.NEXUSMODS_API_KEY }}
-          file_id: ${{ inputs.file_id }}
+          file_id: ${{ steps.cfg.outputs.file_id }}
           filename: ValhallaCombat.zip
-          display_name: ${{ inputs.display_name }}
+          display_name: ${{ steps.cfg.outputs.display_name }}
           description: ${{ steps.desc.outputs.text }}
-          version: ${{ inputs.version }}
-          mod_id: ${{ inputs.mod_id }}
+          version: ${{ steps.cfg.outputs.version }}
+          mod_id: ${{ steps.cfg.outputs.mod_id }}
           category: main
-          allow_mod_manager_download: ${{ inputs.mod_manager }}
+          allow_mod_manager_download: ${{ steps.cfg.outputs.mod_manager }}
           primary_mod_manager_download: false
           update_mod_version: true

@@ -153,6 +153,7 @@ void blockHandler::onBlockKeyDown() {
 	case blockWindowPenaltyLevel::heavy: blockWindow *= 0.3; break;
 	}
 	pcTimedBlockTimer = blockWindow;
+	pcTimedBlockWindowLength = blockWindow;
 	logger::info("[BlockDiag] onBlockKeyDown: timed-block window OPENED, window={:.3f}s (penaltyLevel={})", blockWindow, static_cast<int>(pcBlockWindowPenalty));
 	ValhallaCombat::GetSingleton()->activateUpdate(ValhallaCombat::HANDLER::blockHandler);
 }
@@ -397,8 +398,17 @@ bool blockHandler::getIsPcTimedBlocking() {
 }
 
 bool blockHandler::getIsPcPerfectBlocking() {
-	//bool ret = isTimedBlockElapsedTimeLessThan(settings::uPerfectBlockAccum);
-	//return ret;
+	// 1) The MCM's "Perfect Time Window" (fPerfectBlockWindow): the hit lands within that many seconds
+	//    of raising the block. The original 1.3.3 MCM has this slider, but the DLL never read it, so the
+	//    slider did nothing and perfect blocks only came from rule 2.
+	if (isPcTimedBlocking && settings::fPerfectBlockWindow > 0.f) {
+		const float elapsed = pcTimedBlockWindowLength - pcTimedBlockTimer;
+		if (elapsed <= settings::fPerfectBlockWindow) {
+			return true;
+		}
+	}
+	// 2) dTry's chain rule: after uPerfectBlockAccum timed blocks in a row (each within 3 s of the last),
+	//    the next timed block is perfect.
 	return isPcHot && pcPerfectBlockCountdown == 0;
 }
 
@@ -435,8 +445,8 @@ bool blockHandler::processMeleeTimedBlock(RE::Actor* a_blocker, RE::Actor* a_att
 	bool isPerfectblock = a_forcedPerfect || (a_blocker->IsPlayerRef() && this->getIsPcPerfectBlocking());
 
 	if (a_blocker->IsPlayerRef()) {
-		logger::info("[BlockDiag] successful timed block registered. isPerfectBlock={} (forced={}, pcPerfectBlockCountdown={}, isPcHot={}) -> classified as {}",
-			isPerfectblock, a_forcedPerfect, pcPerfectBlockCountdown, isPcHot,
+		logger::info("[BlockDiag] successful timed block registered. isPerfectBlock={} (forced={}, blockRaised {:.3f}s ago, perfectWindow={:.3f}s, pcPerfectBlockCountdown={}, isPcHot={}) -> classified as {}",
+			isPerfectblock, a_forcedPerfect, pcTimedBlockWindowLength - pcTimedBlockTimer, settings::fPerfectBlockWindow, pcPerfectBlockCountdown, isPcHot,
 			isPerfectblock ? "PERFECT BLOCK" : "timed block (not perfect)");
 		if (isPerfectblock) {
 			resetPcPerfectBlockCountdown();
